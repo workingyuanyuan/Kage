@@ -478,10 +478,11 @@ body.leak-alt .bg-alt { opacity: 1; }
               color: var(--color-text-muted-on-dark); font-variant-numeric: tabular-nums; }
 .deck-count b { font-weight: 400; color: var(--color-text-on-dark); }
 
-/* ── 進場：遮罩揭露，降級規則已在 BASE ── */
+/* ── 進場：遮罩揭露。BASE 的降級規則把起始態設為 opacity: 0、等 .is-active 才還原，
+      簡報用的是 .is-current，終點須一併還原 opacity ── */
 .anim-reveal           { clip-path: inset(0 100% 0 0);
                          transition: clip-path 560ms cubic-bezier(.16,1,.3,1); }
-.slide.is-current .anim-reveal { clip-path: inset(0); }
+.slide.is-current .anim-reveal { clip-path: inset(0); opacity: 1; }
 
 @media (max-width: 1023px) {
   .slide { padding: var(--space-12) var(--space-6) var(--space-10); }
