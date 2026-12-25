@@ -124,7 +124,7 @@ export function measure(buf, opts = {}) {
   const chSpread = chSD.length === 3
     ? (Math.max(...chSD) - Math.min(...chSD)) / (Math.max(...chSD) || 1) : 0;
 
-  // 低頻殘差：乾淨區域（避開漏光與內容）取左上與右上各 512²，取較小者
+  // 低頻殘差：乾淨區域（避開漏光與內容）取左上一塊，邊長至多 512
   const cs = Math.min(512, w >> 1, h >> 1);
   const clean = cropLuma(lum, w, h, Math.round(w * .04), Math.round(h * .04), cs);
   const r64 = sd(octaveResidual(clean, cs, cs, 64));
