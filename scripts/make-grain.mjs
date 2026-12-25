@@ -9,9 +9,9 @@
 //   - 使用固定種子，重跑產生位元相同的檔案。
 //
 // 用法：node scripts/make-grain.mjs [輸出路徑]
-import { deflateSync } from 'node:zlib';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { encodeGray8 } from './lib/png.mjs';
 
 const SIZE = 200;
 const QUANT_STEP = 32;      // 32 階量化，見上方註解
@@ -29,39 +29,13 @@ function rng(seed) {
   };
 }
 
-const CRC_TABLE = (() => {
-  const t = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
-    t[n] = c >>> 0;
-  }
-  return t;
-})();
-
-function crc32(buf) {
-  let c = 0xFFFFFFFF;
-  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
-  return (c ^ 0xFFFFFFFF) >>> 0;
-}
-
-function chunk(type, data) {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length);
-  const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(body));
-  return Buffer.concat([len, body, crc]);
-}
-
 const rand = rng(SEED);
 
-// 逐列組裝：每列前綴一個 filter byte 0（None），灰階每像素 1 byte
-const raw = Buffer.alloc((SIZE + 1) * SIZE);
+// 灰階每像素 1 byte
+const raw = Buffer.alloc(SIZE * SIZE);
 let p = 0;
 let sum = 0, sum2 = 0;
 for (let y = 0; y < SIZE; y++) {
-  raw[p++] = 0;
   for (let x = 0; x < SIZE; x++) {
     const v = Math.min(255, Math.round(Math.floor(rand() * 256) / QUANT_STEP) * QUANT_STEP);
     raw[p++] = v;
@@ -72,21 +46,7 @@ const n = SIZE * SIZE;
 const mean = sum / n;
 const sd = Math.sqrt(sum2 / n - mean * mean);
 
-const ihdr = Buffer.alloc(13);
-ihdr.writeUInt32BE(SIZE, 0);
-ihdr.writeUInt32BE(SIZE, 4);
-ihdr[8] = 8;    // bit depth
-ihdr[9] = 0;    // colour type 0 = greyscale
-ihdr[10] = 0;   // compression
-ihdr[11] = 0;   // filter
-ihdr[12] = 0;   // interlace
-
-const png = Buffer.concat([
-  Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
-  chunk('IHDR', ihdr),
-  chunk('IDAT', deflateSync(raw, { level: 9 })),
-  chunk('IEND', Buffer.alloc(0))
-]);
+const png = encodeGray8(SIZE, SIZE, raw);
 
 const out = process.argv[2] ?? 'assets/img/grain-200.png';
 mkdirSync(dirname(out), { recursive: true });

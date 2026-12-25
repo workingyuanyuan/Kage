@@ -256,7 +256,6 @@ function alternates(out, lang, other) {
 
 function build({ out, lang, mode, c, other }) {
   const en = lang === 'en';
-  const suffix = en ? '-en' : '';
   const demoSuffix = en ? '-en' : '';
   const sec = (n, key, bodyHtml) => `
   <section class="sec" id="s${n}">
@@ -405,8 +404,7 @@ ${[1,2,3,4].map(i => `      <dt>${c[`faq.${i}.q`]}</dt><dd>${c[`faq.${i}.a`]}</d
 </html>
 `;
 
-  const left = [...new Set(html.match(/undefined/g) || [])];
-  if (left.length) {
+  if (html.includes('undefined')) {
     const miss = [...html.matchAll(/>([^<]*undefined[^<]*)</g)].slice(0, 3).map(m => m[1].trim());
     throw new Error(`${out}：文案有缺鍵，範例 ${JSON.stringify(miss)}`);
   }

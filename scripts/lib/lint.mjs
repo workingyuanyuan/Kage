@@ -4,17 +4,7 @@
 // 看不出來的（顆粒強度、明度分布、色相）交給 `kage bg`。
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-
-const norm = s => s.replace(/\r\n/g, '\n');
-const BEGIN = '/* ===== BASE BEGIN';
-const END = '/* ===== BASE END ===== */';
-
-/** 取 BASE 之外的內容 —— 大部分規則只適用於模板自己寫的部分。 */
-function outsideBase(t) {
-  const b = t.indexOf(BEGIN), e = t.indexOf(END);
-  if (b < 0 || e < 0) return t;
-  return t.slice(0, b) + t.slice(e + END.length);
-}
+import { extractBase, norm } from './sync.mjs';
 
 const RULES = [
   {
@@ -109,7 +99,7 @@ export function lintTemplates(dir = 'assets/templates', tokensPath = 'references
 
   for (const f of files) {
     const full = norm(readFileSync(join(dir, f), 'utf8'));
-    const out = outsideBase(full);
+    const out = full.replace(extractBase(full) ?? '', '');   // BASE 之外
     const issues = [];
 
     for (const r of RULES) {
