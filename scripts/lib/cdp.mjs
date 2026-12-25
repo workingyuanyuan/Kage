@@ -7,8 +7,7 @@
 //
 // Emulation.setDeviceMetricsOverride 設的是版面視窗，不受視窗最小尺寸限制。
 import { spawn } from 'node:child_process';
-import { writeFileSync, mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 
 const freePort = () => new Promise((res, rej) => {
@@ -138,7 +137,6 @@ export async function captureCDP(chrome, fileUrl, { width, height, out, fullPage
         await sleep(120);
         const { data } = await send('Page.captureScreenshot', { format: 'png' });
         const p = out.replace(/\.png$/, `-f${String(i + 1).padStart(2, '0')}.png`);
-        mkdirSync(dirname(resolve(p)), { recursive: true });
         writeFileSync(p, Buffer.from(data, 'base64'));
         outs.push(p);
       }
@@ -147,7 +145,6 @@ export async function captureCDP(chrome, fileUrl, { width, height, out, fullPage
 
     const { data } = await send('Page.captureScreenshot', { format: 'png' });
 
-    mkdirSync(dirname(resolve(out)), { recursive: true });
     writeFileSync(out, Buffer.from(data, 'base64'));
     return out;
   } finally {
