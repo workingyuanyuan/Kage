@@ -62,7 +62,6 @@ function cmdSync(write) {
     console.log(`${mark} ${t.file.padEnd(20)} ${t.status}`);
     if (t.status !== 'identical' && t.status !== 'written') failed = true;
   }
-  return r;
 }
 
 // ── tokens ────────────────────────────────────────────────────────
