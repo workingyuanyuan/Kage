@@ -5,8 +5,6 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-const norm = s => s.replace(/\r\n/g, '\n');
-
 /** 從 CSS 文字抽出 :root 內的自訂屬性。 */
 export function parseRoot(css) {
   const out = {};
@@ -25,7 +23,7 @@ export function checkTokens(dir = 'assets/templates', tokensPath = 'references/t
   const findings = [];
 
   for (const f of files) {
-    const css = norm(readFileSync(join(dir, f), 'utf8'));
+    const css = readFileSync(join(dir, f), 'utf8');
     const got = parseRoot(css);
     const colour = Object.fromEntries(
       Object.entries(got).filter(([k]) => k.startsWith('--color-')));
