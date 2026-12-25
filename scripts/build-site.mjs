@@ -256,7 +256,6 @@ function alternates(out, lang, other) {
 
 function build({ out, lang, mode, c, other }) {
   const en = lang === 'en';
-  const suffix = en ? '-en' : '';
   const demoSuffix = en ? '-en' : '';
   const sec = (n, key, bodyHtml) => `
   <section class="sec" id="s${n}">
