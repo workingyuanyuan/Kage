@@ -3,8 +3,6 @@
 // BASE 是單檔自包含的代價：沒有共用 CSS 檔，一致性只能靠「逐字複製 + 事後比對」。
 // 手抄十五份可行但沒有理由冒險，這支讓它變成機械操作。
 //
-// 目標模板中，BASE 的位置可以是既有的 BEGIN/END 區塊，或一個 /*__BASE__*/ 佔位符。
-//
 // 比對前一律正規化換行：git 在 Windows 簽出時轉 CRLF，而多數編輯器寫 LF，
 // 直接比對位元組會產生「每行差一個位元組」的假警報。
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
@@ -13,7 +11,6 @@ import { join } from 'node:path';
 
 const BEGIN = '/* ===== BASE BEGIN';
 const END = '/* ===== BASE END ===== */';
-const PLACEHOLDER = '/*__BASE__*/';
 
 export const norm = s => s.replace(/\r\n/g, '\n');
 const md5 = s => createHash('md5').update(s).digest('hex');
@@ -61,13 +58,12 @@ export function syncBase({ dir = 'assets/templates', ref = 'one-pager.html', wri
     const p = join(dir, f);
     const text = norm(readFileSync(p, 'utf8'));
     const cur = extractBase(text);
-    const placeholder = text.includes(PLACEHOLDER);
 
     if (cur && md5(cur) === md5(base)) { targets.push({ file: f, status: 'identical' }); continue; }
-    if (!cur && !placeholder) { targets.push({ file: f, status: `無 BASE 區塊也無 ${PLACEHOLDER}` }); continue; }
-    if (!write) { targets.push({ file: f, status: placeholder ? '待植入（佔位符）' : 'DRIFT' }); continue; }
+    if (!cur) { targets.push({ file: f, status: '無 BASE 區塊' }); continue; }
+    if (!write) { targets.push({ file: f, status: 'DRIFT' }); continue; }
 
-    writeFileSync(p, placeholder ? text.replace(PLACEHOLDER, base) : text.replace(cur, base));
+    writeFileSync(p, text.replace(cur, base));
     targets.push({ file: f, status: 'written' });
   }
 
