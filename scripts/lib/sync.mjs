@@ -15,7 +15,7 @@ const BEGIN = '/* ===== BASE BEGIN';
 const END = '/* ===== BASE END ===== */';
 const PLACEHOLDER = '/*__BASE__*/';
 
-const norm = s => s.replace(/\r\n/g, '\n');
+export const norm = s => s.replace(/\r\n/g, '\n');
 const md5 = s => createHash('md5').update(s).digest('hex');
 
 /** 取 BEGIN…END 之間（含標記）的原文。標記不唯一時會取到錯的範圍，故呼叫端須驗長度。 */
