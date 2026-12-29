@@ -13,7 +13,11 @@ const faceRe = /@font-face\s*\{[\s\S]*?\}/g;
 const faces = css.match(faceRe) ?? [];
 console.log(`faces: ${faces.length}`);
 
+// Share the binary, keeping each CSS face intact. A continuous 400..600
+// declaration would change how the browser renders intermediate weights.
 const jobs = [];
+const byUrl = new Map();
+const rules = [];
 for (const face of faces) {
   const weight = /font-weight:\s*(\d+)/.exec(face)?.[1];
   const url = /url\((https:\/\/[^)]+\.woff2)\)/.exec(face)?.[1];
@@ -21,8 +25,15 @@ for (const face of faces) {
   // Most subsets carry a numeric index; the Latin/Cyrillic/Greek ones do not.
   const idx = /\.(\d+)\.woff2$/.exec(url)?.[1] ?? `x${/([A-Za-z0-9]{8})\.woff2$/.exec(url)[1]}`;
   const name = `noto-serif-tc-${weight}-${idx}.woff2`;
-  jobs.push({ face, url, name });
+  if (!byUrl.has(url)) {
+    byUrl.set(url, name);
+    jobs.push({ url, name });
+  }
+  rules.push({ face, name: byUrl.get(url) });
 }
+
+if (!jobs.length) throw new Error('No WOFF2 subsets in input CSS');
+if (new Set(jobs.map(j => j.name)).size !== jobs.length) throw new Error('Duplicate subset filename');
 
 let done = 0, bytes = 0;
 const CONC = 12;
@@ -44,7 +55,7 @@ let out = `/* Noto Serif TC — self-hosted, frequency-split subsets.
    Source: Google Fonts (fonts.gstatic.com), SIL Open Font License 1.1.
    ${jobs.length} subset files; the browser downloads only the ranges a page
    actually uses. Do not hand-edit — regenerate with scripts/fetch-fonts.mjs. */\n\n`;
-for (const j of jobs) {
+for (const j of rules) {
   out += j.face.replace(/url\(https:\/\/[^)]+\.woff2\)/, `url(./files/${j.name})`) + '\n';
 }
 await writeFile(join(OUT, 'noto-serif-tc.css'), out, 'utf8');
