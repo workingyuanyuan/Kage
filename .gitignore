@@ -13,3 +13,6 @@ assets/_smoke/
 site/index*.png
 .kage-sample/
 test-temp/
+
+# Local source and content checksums for fetch-fonts.mjs
+.fetch-fonts.json
