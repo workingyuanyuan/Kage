@@ -170,6 +170,7 @@ async function cmdShot(paths) {
     });
   } catch (e) {
     failed = true;
+    if (e.exitCode) process.exitCode = e.exitCode;
     console.log(`${NO} ${e.message}`);
   }
 }
@@ -223,4 +224,4 @@ switch (cmd) {
 }
 
 console.log('');
-process.exit(failed ? 1 : 0);
+process.exit(process.exitCode ?? (failed ? 1 : 0));

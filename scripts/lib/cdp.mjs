@@ -29,7 +29,11 @@ export async function withBrowser(chrome, run) {
   const profile = mkdtempSync(join(tmpdir(), 'kage-'));
   const controller = new AbortController();
   const { signal } = controller;
-  const interrupt = name => controller.abort(new Error(name));
+  const interrupt = name => {
+    const error = new Error(name);
+    error.exitCode = name === 'SIGINT' ? 130 : 143;
+    controller.abort(error);
+  };
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', interrupt);
   let proc, closed;
