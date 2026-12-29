@@ -391,14 +391,14 @@ main { position: relative; z-index: 1; }
   background-image: url("../img/grain-200.png");
   background-size: 200px 200px;
 }
-body.leak-alt .bg-alt { opacity: 1; }
+.bg-alt.leak-alt { opacity: 1; }
 
 /* ── 分頁 ── */
 /* 橫向翻頁：書頁與唱片內頁都是左右翻的，縱向 snap 是 scrollytelling 的語彙 */
 .deck {
   display: flex; height: 100dvh;
   overflow-x: auto; overflow-y: hidden;
-  scroll-snap-type: x mandatory; scroll-behavior: smooth;
+  scroll-snap-type: x mandatory;
   scrollbar-width: none;
 }
 .deck::-webkit-scrollbar { display: none; }
@@ -656,52 +656,120 @@ body.leak-alt .bg-alt { opacity: 1; }
 (function () {
   var deck = document.getElementById('deck');
   var slides = [].slice.call(deck.querySelectorAll('.slide'));
+  if (!slides.length) return;
   var now = document.getElementById('deckNow');
-  var body = document.body;
+  var bgFixed = document.querySelector('.bg-fixed');
+  var bgAlt = document.querySelector('.bg-alt');
   var index = 0;
+  var prevIndex = -1;
+  var prevTierB = null;
+  var prevAlt = null;
+  var deckWidth = deck.clientWidth;
+  var pendingTarget = null;
+  var scrollTimer = 0;
 
   document.getElementById('deckAll').textContent = slides.length;
 
-  function apply(i) {
-    index = Math.max(0, Math.min(slides.length - 1, i));
-    now.textContent = index + 1;
-    slides.forEach(function (s, k) { s.classList.toggle('is-current', k === index); });
-    // 分級隨投影片切換；相鄰投影片的漏光方位交替
-    var tier = slides[index].getAttribute('data-tier');
-    body.classList.toggle('tier-structural', tier === 'b');
-    body.classList.toggle('leak-alt', index % 2 === 1);
+  var slideIndex = typeof Map === 'function' ? new Map() : null;
+  if (slideIndex) {
+    for (var s = 0; s < slides.length; s++) slideIndex.set(slides[s], s);
+  }
+  function indexOfSlide(el) {
+    return slideIndex ? slideIndex.get(el) : slides.indexOf(el);
   }
 
+  function updateWidth() { deckWidth = deck.clientWidth; }
+  if ('ResizeObserver' in window) {
+    new ResizeObserver(updateWidth).observe(deck);
+  }
+  window.addEventListener('resize', updateWidth);
+
+  function clearPending() {
+    clearTimeout(scrollTimer);
+    scrollTimer = 0;
+    pendingTarget = null;
+  }
+
+  function apply(i) {
+    var next = Math.max(0, Math.min(slides.length - 1, i));
+    if (next === prevIndex) return;
+    if (prevIndex >= 0) slides[prevIndex].classList.remove('is-current');
+    slides[next].classList.add('is-current');
+    index = prevIndex = next;
+    now.textContent = index + 1;
+    // 分級隨投影片切換；相鄰投影片的漏光方位交替。
+    // 只套在 .bg-fixed / .bg-alt，避免更動 body 自訂屬性觸發整份簡報重新計算樣式。
+    var isB = slides[index].getAttribute('data-tier') === 'b';
+    if (isB !== prevTierB) {
+      if (bgFixed) bgFixed.classList.toggle('tier-structural', isB);
+      if (bgAlt) bgAlt.classList.toggle('tier-structural', isB);
+      prevTierB = isB;
+    }
+    var isAlt = index % 2 === 1;
+    if (isAlt !== prevAlt) {
+      if (bgAlt) bgAlt.classList.toggle('leak-alt', isAlt);
+      prevAlt = isAlt;
+    }
+  }
+
+  if ('onscrollend' in deck || 'onscrollend' in window) {
+    deck.addEventListener('scrollend', function () {
+      if (pendingTarget === null) return;
+      var w = deckWidth || deck.clientWidth;
+      if (w > 0 && Math.abs(deck.scrollLeft - pendingTarget * w) < 4) clearPending();
+    });
+  }
+  deck.addEventListener('pointerdown', clearPending, { passive: true });
+  deck.addEventListener('touchstart', clearPending, { passive: true });
+
   // 程式性導覽不依賴 CSS 的 scroll-behavior：明確指定 behavior，
-  // 並依使用者的動態偏好決定要不要平滑捲動。
+  // 並依使用者的動態偏好決定要不要平滑捲動；跨多頁跳轉（如 Home / End）直接到達。
   var reduceMotion = window.matchMedia
     ? window.matchMedia('(prefers-reduced-motion: reduce)')
     : { matches: false };
 
   function go(i) {
     var t = Math.max(0, Math.min(slides.length - 1, i));
-    slides[t].focus({ preventScroll: true });
+    if (t === index && pendingTarget === null) return;
+    var w = deckWidth || deck.clientWidth;
+    var jump = reduceMotion.matches || Math.abs(t - index) > 2;
+    pendingTarget = t;
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(clearPending, jump ? 120 : 1500);
     deck.scrollTo({
-      left: t * deck.clientWidth,
-      behavior: reduceMotion.matches ? 'auto' : 'smooth'
-    });   // 焦點跟著移動，供螢幕閱讀器追蹤
+      left: t * w,
+      behavior: jump ? 'auto' : 'smooth'
+    });
+    slides[t].focus({ preventScroll: true });   // 焦點跟著移動，供螢幕閱讀器追蹤
     apply(t);
   }
 
-  // 以 IntersectionObserver 追蹤目前頁，涵蓋捲動、觸控與 snap
+  // 以 IntersectionObserver 追蹤目前頁，涵蓋捲動、觸控與 snap；
+  // 程式性捲動期間忽略中間頁，避免覆寫快速翻頁的目標索引。
   if ('IntersectionObserver' in window) {
     var io = new IntersectionObserver(function (entries) {
-      entries.forEach(function (e) {
-        if (e.isIntersecting && e.intersectionRatio > 0.55) apply(slides.indexOf(e.target));
-      });
+      for (var k = 0; k < entries.length; k++) {
+        var e = entries[k];
+        if (!e.isIntersecting || e.intersectionRatio <= 0.55) continue;
+        var idx = indexOfSlide(e.target);
+        if (idx < 0) continue;
+        if (pendingTarget !== null) {
+          if (idx === pendingTarget) clearPending();
+          continue;
+        }
+        apply(idx);
+      }
     }, { root: deck, threshold: [0.55] });
-    slides.forEach(function (s) { io.observe(s); });
+    for (var j = 0; j < slides.length; j++) io.observe(slides[j]);
   }
 
   // 橫向捲動容器不吃垂直滾輪，把滾輪映射成翻頁；節流避免一次滾過多頁。
   var wheelLock = false;
   deck.addEventListener('wheel', function (e) {
-    if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;   // 觸控板橫向手勢交給原生
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      clearPending();
+      return;   // 觸控板橫向手勢交給原生
+    }
     e.preventDefault();
     if (wheelLock || Math.abs(e.deltaY) < 8) return;
     wheelLock = true;
