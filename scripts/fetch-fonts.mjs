@@ -13,38 +13,27 @@ const faceRe = /@font-face\s*\{[\s\S]*?\}/g;
 const faces = css.match(faceRe) ?? [];
 console.log(`faces: ${faces.length}`);
 
+// Share the binary, keeping each CSS face intact. A continuous 400..600
+// declaration would change how the browser renders intermediate weights.
 const jobs = [];
-const byKey = new Map();
+const byUrl = new Map();
+const rules = [];
 for (const face of faces) {
-  const wm = /font-weight:\s*(\d+)(?:\s+(\d+))?/.exec(face);
+  const weight = /font-weight:\s*(\d+)/.exec(face)?.[1];
   const url = /url\((https:\/\/[^)]+\.woff2)\)/.exec(face)?.[1];
-  if (!wm || !url) continue;
-  const wMin = Number(wm[1]);
-  const wMax = Number(wm[2] ?? wm[1]);
-  const family = /font-family:\s*([^;]+);/.exec(face)?.[1]?.trim() ?? '';
-  const style = /font-style:\s*([^;]+);/.exec(face)?.[1]?.trim() ?? '';
-  const display = /font-display:\s*([^;]+);/.exec(face)?.[1]?.trim() ?? '';
-  const range = /unicode-range:\s*([^;]+);/.exec(face)?.[1]?.trim() ?? '';
-  const key = `${url}\0${family}\0${style}\0${display}\0${range}`;
-
-  const existing = byKey.get(key);
-  if (existing) {
-    existing.minWeight = Math.min(existing.minWeight, wMin);
-    existing.maxWeight = Math.max(existing.maxWeight, wMax);
-    continue;
-  }
-
+  if (!weight || !url) continue;
   // Most subsets carry a numeric index; the Latin/Cyrillic/Greek ones do not.
   const idx = /\.(\d+)\.woff2$/.exec(url)?.[1] ?? `x${/([A-Za-z0-9]{8})\.woff2$/.exec(url)[1]}`;
-  const job = { face, url, idx, minWeight: wMin, maxWeight: wMax };
-  byKey.set(key, job);
-  jobs.push(job);
+  const name = `noto-serif-tc-${weight}-${idx}.woff2`;
+  if (!byUrl.has(url)) {
+    byUrl.set(url, name);
+    jobs.push({ url, name });
+  }
+  rules.push({ face, name: byUrl.get(url) });
 }
-for (const j of jobs) {
-  // Keep the lowest weight prefix so collapsed variable-font subsets retain stable names.
-  j.name = `noto-serif-tc-${j.minWeight}-${j.idx}.woff2`;
-}
-console.log(`unique subsets: ${jobs.length}`);
+
+if (!jobs.length) throw new Error('No WOFF2 subsets in input CSS');
+if (new Set(jobs.map(j => j.name)).size !== jobs.length) throw new Error('Duplicate subset filename');
 
 let done = 0, bytes = 0;
 const CONC = 12;
@@ -66,11 +55,8 @@ let out = `/* Noto Serif TC — self-hosted, frequency-split subsets.
    Source: Google Fonts (fonts.gstatic.com), SIL Open Font License 1.1.
    ${jobs.length} subset files; the browser downloads only the ranges a page
    actually uses. Do not hand-edit — regenerate with scripts/fetch-fonts.mjs. */\n\n`;
-for (const j of jobs) {
-  const weight = j.minWeight === j.maxWeight ? `${j.minWeight}` : `${j.minWeight} ${j.maxWeight}`;
-  out += j.face
-    .replace(/font-weight:\s*\d+(?:\s+\d+)?/, `font-weight: ${weight}`)
-    .replace(/url\(https:\/\/[^)]+\.woff2\)/, `url(./files/${j.name})`) + '\n';
+for (const j of rules) {
+  out += j.face.replace(/url\(https:\/\/[^)]+\.woff2\)/, `url(./files/${j.name})`) + '\n';
 }
 await writeFile(join(OUT, 'noto-serif-tc.css'), out, 'utf8');
 
