@@ -17,6 +17,8 @@
 // 靜態檢查看得出來的，都在 lint／tokens；看不出來的（顆粒強度、明度分布、
 // 色相、跨截圖穩定度）只能靠 bg 的像素統計。
 import { readFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { Worker } from 'node:worker_threads';
 import { checkTokens } from './lib/tokens.mjs';
 import { lintTemplates, checkPlaceholders } from './lib/lint.mjs';
 import { measure, evaluate } from './lib/bg.mjs';
@@ -163,7 +165,55 @@ async function cmdShot(paths) {
 }
 
 // ── bg ────────────────────────────────────────────────────────────
-function cmdBG(paths) {
+async function measureBatch(paths, opts) {
+  if (paths.length < 4) {
+    return paths.map((p, i) => measure(readFileSync(p), i === 0 ? opts : { edgeOnly: true }));
+  }
+
+  const shots = new Array(paths.length);
+  const workerCount = Math.min(4, availableParallelism(), paths.length - 1);
+  const workerUrl = new URL('./lib/bg-worker.mjs', import.meta.url);
+  const workers = [];
+  let nextIdx = 1;
+  let remaining = paths.length - 1;
+  let doneResolve, doneReject, settled = false;
+  const done = new Promise((resolve, reject) => { doneResolve = resolve; doneReject = reject; });
+  const fail = err => { if (!settled) { settled = true; doneReject(err); } };
+
+  try {
+    for (let i = 0; i < workerCount; i++) {
+      const w = new Worker(workerUrl);
+      workers.push(w);
+      w.on('message', msg => {
+        if (settled) return;
+        if (msg.error) { fail(new Error(msg.error)); return; }
+        shots[msg.idx] = msg.result;
+        if (--remaining === 0) {
+          settled = true;
+          doneResolve();
+        } else if (nextIdx < paths.length) {
+          const idx = nextIdx++;
+          w.postMessage({ idx, path: paths[idx] });
+        }
+      });
+      w.on('error', fail);
+      w.on('exit', code => {
+        if (!settled && code !== 0) fail(new Error(`bg worker exited with code ${code}`));
+      });
+      const idx = nextIdx++;
+      w.postMessage({ idx, path: paths[idx] });
+    }
+
+    // 主執行緒在 worker 啟動與解碼其餘截圖的同時量測第 1 張完整截圖。
+    shots[0] = measure(readFileSync(paths[0]), opts);
+    await done;
+    return shots;
+  } finally {
+    await Promise.allSettled(workers.map(w => w.terminate()));
+  }
+}
+
+async function cmdBG(paths) {
   head('背景層像素驗收');
   if (!paths.length) {
     console.log('  用法：kage bg <截圖.png…> [--content] [--column x0,x1]');
@@ -179,11 +229,10 @@ function cmdBG(paths) {
   const col = val('--column');
   if (col) opts.column = col.split(',').map(Number);
 
-  const shots = paths.map(p => {
-    const m = measure(readFileSync(p), opts);
-    console.log(`  ${p}  ${m.width}×${m.height}`);
-    return m;
-  });
+  const shots = await measureBatch(paths, opts);
+  for (let i = 0; i < paths.length; i++) {
+    console.log(`  ${paths[i]}  ${shots[i].width}×${shots[i].height}`);
+  }
   console.log('');
   for (const r of evaluate(shots, opts)) {
     const mark = r.skip ? '  —' : r.pass ? OK : NO;
@@ -203,7 +252,7 @@ switch (cmd) {
   case 'lint':         cmdLint(); break;
   case 'placeholders': cmdPlaceholders(files); break;
   case 'shot':         await cmdShot(files); break;
-  case 'bg':           cmdBG(files); break;
+  case 'bg':           await cmdBG(files); break;
   default:
     console.log(readFileSync(new URL(import.meta.url)).toString()
       .split('\n').slice(1, 18).map(l => l.replace(/^\/\/ ?/, '')).join('\n'));
