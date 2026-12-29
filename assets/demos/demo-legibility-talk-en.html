@@ -485,6 +485,7 @@ main { position: relative; z-index: 1; }
   .deck { display: block; height: auto; overflow: visible; }
   .slide { height: auto; page-break-after: always; }
   .deck-ui, .bg-alt { display: none; }
+  .slide .anim-reveal { clip-path: none; opacity: 1; transition: none; }
 }
 </style>
 </head>
@@ -619,114 +620,71 @@ main { position: relative; z-index: 1; }
   var now = document.getElementById('deckNow');
   var bgFixed = document.querySelector('.bg-fixed');
   var bgAlt = document.querySelector('.bg-alt');
-  var index = 0;
-  var prevIndex = -1;
-  var prevTierB = null;
-  var prevAlt = null;
-  var deckWidth = deck.clientWidth;
-  var pendingTarget = null;
-  var scrollTimer = 0;
-
+  var index = -1;
+  var pending = false;
+  var timer;
+  var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  var print = window.matchMedia('print');
   document.getElementById('deckAll').textContent = slides.length;
-
-  var slideIndex = typeof Map === 'function' ? new Map() : null;
-  if (slideIndex) {
-    for (var s = 0; s < slides.length; s++) slideIndex.set(slides[s], s);
-  }
-  function indexOfSlide(el) {
-    return slideIndex ? slideIndex.get(el) : slides.indexOf(el);
-  }
-
-  function updateWidth() { deckWidth = deck.clientWidth; }
-  if ('ResizeObserver' in window) {
-    new ResizeObserver(updateWidth).observe(deck);
-  }
-  window.addEventListener('resize', updateWidth);
-
-  function clearPending() {
-    clearTimeout(scrollTimer);
-    scrollTimer = 0;
-    pendingTarget = null;
-  }
 
   function apply(i) {
     var next = Math.max(0, Math.min(slides.length - 1, i));
-    if (next === prevIndex) return;
-    if (prevIndex >= 0) slides[prevIndex].classList.remove('is-current');
-    slides[next].classList.add('is-current');
-    index = prevIndex = next;
+    if (next === index) return;
+    if (index >= 0) slides[index].classList.remove('is-current');
+    index = next;
+    slides[index].classList.add('is-current');
     now.textContent = index + 1;
-    // 分級隨投影片切換；相鄰投影片的漏光方位交替。
-    // 只套在 .bg-fixed / .bg-alt，避免更動 body 自訂屬性觸發整份簡報重新計算樣式。
     var isB = slides[index].getAttribute('data-tier') === 'b';
-    if (isB !== prevTierB) {
-      if (bgFixed) bgFixed.classList.toggle('tier-structural', isB);
-      if (bgAlt) bgAlt.classList.toggle('tier-structural', isB);
-      prevTierB = isB;
-    }
-    var isAlt = index % 2 === 1;
-    if (isAlt !== prevAlt) {
-      if (bgAlt) bgAlt.classList.toggle('leak-alt', isAlt);
-      prevAlt = isAlt;
+    if (bgFixed) bgFixed.classList.toggle('tier-structural', isB);
+    if (bgAlt) {
+      bgAlt.classList.toggle('tier-structural', isB);
+      bgAlt.classList.toggle('leak-alt', index % 2 === 1);
     }
   }
 
-  if ('onscrollend' in deck || 'onscrollend' in window) {
-    deck.addEventListener('scrollend', function () {
-      if (pendingTarget === null) return;
-      var w = deckWidth || deck.clientWidth;
-      if (w > 0 && Math.abs(deck.scrollLeft - pendingTarget * w) < 4) clearPending();
-    });
+  // 程式翻頁中保留按鍵累計的目標。手勢中斷、捲動結束或逾時後，以實際位置校正。
+  function sync() {
+    clearTimeout(timer);
+    pending = false;
+    if (print.matches || !deck.clientWidth) return;
+    var follow = document.activeElement === slides[index];
+    apply(Math.round(deck.scrollLeft / deck.clientWidth));
+    if (follow && document.activeElement !== slides[index]) slides[index].focus({ preventScroll: true });
   }
-  deck.addEventListener('pointerdown', clearPending, { passive: true });
-  deck.addEventListener('touchstart', clearPending, { passive: true });
-
-  // 程式性導覽不依賴 CSS 的 scroll-behavior：明確指定 behavior，
-  // 並依使用者的動態偏好決定要不要平滑捲動；跨多頁跳轉（如 Home / End）直接到達。
-  var reduceMotion = window.matchMedia
-    ? window.matchMedia('(prefers-reduced-motion: reduce)')
-    : { matches: false };
 
   function go(i) {
     var t = Math.max(0, Math.min(slides.length - 1, i));
-    if (t === index && pendingTarget === null) return;
-    var w = deckWidth || deck.clientWidth;
+    var w = deck.clientWidth;
     var jump = reduceMotion.matches || Math.abs(t - index) > 2;
-    pendingTarget = t;
-    clearTimeout(scrollTimer);
-    scrollTimer = setTimeout(clearPending, jump ? 120 : 1500);
-    deck.scrollTo({
-      left: t * w,
-      behavior: jump ? 'auto' : 'smooth'
-    });
-    slides[t].focus({ preventScroll: true });   // 焦點跟著移動，供螢幕閱讀器追蹤
+    pending = true;
+    clearTimeout(timer);
+    timer = setTimeout(sync, 1500);
+    deck.scrollTo({ left: t * w, behavior: jump ? 'auto' : 'smooth' });
+    slides[t].focus({ preventScroll: true });
     apply(t);
   }
 
-  // 以 IntersectionObserver 追蹤目前頁，涵蓋捲動、觸控與 snap；
-  // 程式性捲動期間忽略中間頁，避免覆寫快速翻頁的目標索引。
-  if ('IntersectionObserver' in window) {
-    var io = new IntersectionObserver(function (entries) {
-      for (var k = 0; k < entries.length; k++) {
-        var e = entries[k];
-        if (!e.isIntersecting || e.intersectionRatio <= 0.55) continue;
-        var idx = indexOfSlide(e.target);
-        if (idx < 0) continue;
-        if (pendingTarget !== null) {
-          if (idx === pendingTarget) clearPending();
-          continue;
-        }
-        apply(idx);
-      }
-    }, { root: deck, threshold: [0.55] });
-    for (var j = 0; j < slides.length; j++) io.observe(slides[j]);
-  }
+  deck.addEventListener('scroll', function () {
+    if (!pending) return sync();
+    clearTimeout(timer);
+    timer = setTimeout(sync, 250);
+  }, { passive: true });
+  deck.addEventListener('scrollend', function () {
+    // 前一次捲動的 scrollend 可能在下一次按鍵後才送達。
+    if (!pending || Math.abs(deck.scrollLeft - index * deck.clientWidth) < 1) sync();
+  });
+  deck.addEventListener('pointerdown', sync, { passive: true });
+  deck.addEventListener('touchstart', sync, { passive: true });
+  window.addEventListener('hashchange', sync);
+  window.addEventListener('resize', function () {
+    if (!print.matches) deck.scrollLeft = index * deck.clientWidth;
+  });
 
   // 橫向捲動容器不吃垂直滾輪，把滾輪映射成翻頁；節流避免一次滾過多頁。
   var wheelLock = false;
   deck.addEventListener('wheel', function (e) {
     if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-      clearPending();
+      sync();
       return;   // 觸控板橫向手勢交給原生
     }
     e.preventDefault();
@@ -739,7 +697,8 @@ main { position: relative; z-index: 1; }
   document.addEventListener('keydown', function (e) {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     var tag = (e.target.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || e.target.isContentEditable) return;
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
+    if (e.key === ' ' && tag === 'button') return;
     switch (e.key) {
       case 'ArrowRight': case 'ArrowDown': case 'PageDown': case ' ':
         e.preventDefault(); go(index + 1); break;
@@ -757,7 +716,7 @@ main { position: relative; z-index: 1; }
     else document.documentElement.requestFullscreen();   // 綁在明確按鈕上，不自動觸發
   });
 
-  apply(0);
+  sync();
 })();
 </script>
 </body>
