@@ -11,24 +11,6 @@ const CSS = process.argv[3];
 const css = await readFile(CSS, 'utf8');
 await mkdir(join(OUT, 'files'), { recursive: true });
 
-const faceRe = /@font-face\s*\{[\s\S]*?\}/g;
-const faces = css.match(faceRe) ?? [];
-console.log(`faces: ${faces.length}`);
-
-const jobs = [];
-for (const face of faces) {
-  const weight = /font-weight:\s*(\d+)/.exec(face)?.[1];
-  const url = /url\((https:\/\/[^)]+\.woff2)\)/.exec(face)?.[1];
-  if (!weight || !url) continue;
-  // Most subsets carry a numeric index; the Latin/Cyrillic/Greek ones do not.
-  const idx = /\.(\d+)\.woff2$/.exec(url)?.[1] ?? `x${/([A-Za-z0-9]{8})\.woff2$/.exec(url)[1]}`;
-  const name = `noto-serif-tc-${weight}-${idx}.woff2`;
-  jobs.push({ face, url, name });
-}
-
-if (!jobs.length) throw new Error('No WOFF2 subsets in input CSS');
-if (new Set(jobs.map(j => j.name)).size !== jobs.length) throw new Error('Duplicate subset filename');
-
 async function atomicWrite(path, data) {
   const temp = path + '.tmp-' + randomUUID();
   try {
@@ -74,6 +56,25 @@ const readOptional = path => readFile(path).catch(err => {
 const previous = JSON.parse((await readOptional(cachePath)) ?? '{}');
 const cache = {};
 let skipped = 0;
+
+const faceRe = /@font-face\s*\{[\s\S]*?\}/g;
+const faces = css.match(faceRe) ?? [];
+console.log(`faces: ${faces.length}`);
+
+const jobs = [];
+for (const face of faces) {
+  const weight = /font-weight:\s*(\d+)/.exec(face)?.[1];
+  const url = /url\((https:\/\/[^)]+\.woff2)\)/.exec(face)?.[1];
+  if (!weight || !url) continue;
+  // Most subsets carry a numeric index; the Latin/Cyrillic/Greek ones do not.
+  const idx = /\.(\d+)\.woff2$/.exec(url)?.[1] ?? `x${/([A-Za-z0-9]{8})\.woff2$/.exec(url)[1]}`;
+  const name = `noto-serif-tc-${weight}-${idx}.woff2`;
+  jobs.push({ face, url, name });
+}
+
+if (!jobs.length) throw new Error('No WOFF2 subsets in input CSS');
+if (new Set(jobs.map(j => j.name)).size !== jobs.length) throw new Error('Duplicate subset filename');
+
 let done = 0, bytes = 0;
 const CONC = 12;
 async function worker(queue) {
