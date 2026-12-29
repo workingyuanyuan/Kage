@@ -26,7 +26,9 @@ async function debuggingPort(profile, signal) {
 
 // 同一批截圖共用 Chrome，每個尺寸另開分頁，避免繼承捲動位置與頁面狀態。
 export async function withBrowser(chrome, run) {
-  const profile = mkdtempSync(join(tmpdir(), 'kage-'));
+  const dir = mkdtempSync(join(tmpdir(), 'kage-'));
+  const profile = join(dir, 'profile');
+  const group = process.platform !== 'win32';
   const controller = new AbortController();
   const { signal } = controller;
   const interrupt = name => {
@@ -42,7 +44,10 @@ export async function withBrowser(chrome, run) {
       '--headless=new', '--disable-gpu', '--hide-scrollbars',
       '--no-first-run', '--no-default-browser-check', '--allow-file-access-from-files',
       '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
-    ], { stdio: 'ignore' });
+    ], {
+      stdio: 'ignore', detached: group,
+      env: { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir }
+    });
     proc.once('error', e => controller.abort(e));
     closed = new Promise(resolve => proc.once('close', (code, sig) => {
       controller.abort(new Error(`Chrome 已結束（${sig ?? code}）`));
@@ -61,7 +66,13 @@ export async function withBrowser(chrome, run) {
     }
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', interrupt);
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+    // Chrome 的網路程序可能比主程序晚退出，並在清理後重建快取。
+    // POSIX 只處理本次啟動的獨立程序群組。
+    if (group && proc?.pid) {
+      try { process.kill(-proc.pid, 'SIGKILL'); }
+      catch (e) { if (e.code !== 'ESRCH') throw e; }
+    }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
