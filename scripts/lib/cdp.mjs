@@ -6,7 +6,7 @@
 // 實測：探針頁在 --window-size=375 下自報 clientWidth=512。
 //
 // Emulation.setDeviceMetricsOverride 設的是版面視窗，不受視窗最小尺寸限制。
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,12 +33,26 @@ export async function withBrowser(chrome, run) {
   const { signal } = controller;
   const interrupt = name => {
     const error = new Error(name);
-    error.exitCode = name === 'SIGINT' ? 130 : 143;
+    error.exitCode = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 }[name];
     controller.abort(error);
   };
-  process.on('SIGINT', interrupt);
-  process.on('SIGTERM', interrupt);
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  for (const name of signals) process.on(name, interrupt);
   let proc, closed;
+  function stopTree() {
+    if (!proc?.pid) return;
+    if (group) {
+      try { process.kill(-proc.pid, 'SIGKILL'); }
+      catch (e) { if (e.code !== 'ESRCH') console.warn(e.message); }
+    } else if (proc.exitCode === null && proc.signalCode === null) {
+      spawnSync('taskkill.exe', ['/PID', String(proc.pid), '/T', '/F'], { timeout: 5000, stdio: 'ignore' });
+    }
+  }
+  function cleanup() {
+    stopTree();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+  process.once('exit', cleanup);
   try {
     proc = spawn(chrome, [
       '--headless=new', '--disable-gpu', '--hide-scrollbars',
@@ -59,20 +73,15 @@ export async function withBrowser(chrome, run) {
     return result;
   } finally {
     if (proc?.pid && proc.exitCode === null && proc.signalCode === null) {
+      if (!group) stopTree();
       proc.kill();
       const timer = setTimeout(() => proc.kill('SIGKILL'), 2000);
       await closed;
       clearTimeout(timer);
     }
-    process.off('SIGINT', interrupt);
-    process.off('SIGTERM', interrupt);
-    // Chrome 的網路程序可能比主程序晚退出，並在清理後重建快取。
-    // POSIX 只處理本次啟動的獨立程序群組。
-    if (group && proc?.pid) {
-      try { process.kill(-proc.pid, 'SIGKILL'); }
-      catch (e) { if (e.code !== 'ESRCH') throw e; }
-    }
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    for (const name of signals) process.off(name, interrupt);
+    process.off('exit', cleanup);
+    cleanup();
   }
 }
 
@@ -110,7 +119,7 @@ async function captureTab(port, signal, fileUrl, { width, height, out, fullPage 
   });
   if (!response.ok) throw new Error(`Chrome 開啟分頁失敗：${response.status}`);
   const target = await response.json();
-  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  let ws;
   let id = 0;
   function send(method, params = {}) {
     signal.throwIfAborted();
@@ -130,6 +139,7 @@ async function captureTab(port, signal, fileUrl, { width, height, out, fullPage 
     for (const url of broken) console.warn(`圖片解碼失敗，截圖保留缺圖狀態：${url.slice(0, 180)}`);
   }
   try {
+    ws = new WebSocket(target.webSocketDebuggerUrl);
     await waitFor(ws, signal, 'open');
     await send('Page.enable');
     await send('Emulation.setDeviceMetricsOverride',
@@ -233,7 +243,9 @@ async function captureTab(port, signal, fileUrl, { width, height, out, fullPage 
         if (!closed.ok && closed.status !== 404) throw new Error('Chrome 關閉分頁失敗');
         await closed.text();
       }
-    } finally { ws.close(); }
+    } catch (err) {
+      if (!signal.aborted) console.warn('Chrome 關閉分頁失敗：' + err.message);
+    } finally { ws?.close(); }
   }
 }
 
@@ -256,9 +268,16 @@ async function ready(ms) {
     Number.isFinite(a.effect?.getComputedTiming().endTime) && a.effect.target && visible(a.effect.target));
   // 超長的有限動畫直接取終點，避免讓整張截圖在 CDP 逾時。
   for (const a of animations) {
-    if ((a.effect.getComputedTiming().endTime - a.currentTime) / Math.abs(a.playbackRate) > 5000) a.finish();
+    const remaining = a.playbackRate < 0 ? a.currentTime : a.effect.getComputedTiming().endTime - a.currentTime;
+    if (remaining / Math.abs(a.playbackRate) > 5000) a.finish();
   }
-  await Promise.allSettled(animations.map(a => a.finished));
+  let timer;
+  try {
+    await Promise.race([
+      Promise.allSettled(animations.map(a => a.finished)),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('動畫等待逾時')), 6000); })
+    ]);
+  } finally { clearTimeout(timer); }
   await paint();
   return broken;
 }
