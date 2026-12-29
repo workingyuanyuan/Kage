@@ -5,10 +5,15 @@
 //
 // 刻意不引入 puppeteer／playwright：那會為了截圖背上一個上百 MB 的瀏覽器下載，
 // 而任何開發或 CI 環境幾乎都已經有 Chrome 或 Edge。找不到就明說找不到。
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
-
+import { existsSync, mkdirSync } from 'node:fs';
 import { resolve, dirname, join, basename, extname } from 'node:path';
-import { captureCDP } from './cdp.mjs';
+import { pathToFileURL } from 'node:url';
+import {
+  captureCDP,
+  createBrowserPool,
+  captureSingleOnTab,
+  captureFramesOnPool,
+} from './cdp.mjs';
 
 const CANDIDATES = [
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -24,6 +29,23 @@ export function findBrowser() {
   return CANDIDATES.find(existsSync) || null;
 }
 
+function prepareJob(htmlPath, { width = 1280, height = 800, out, full = false, frames = false, bgOnly = false } = {}) {
+  const abs = resolve(htmlPath);
+  if (!existsSync(abs)) throw new Error(`檔案不存在：${abs}`);
+  const target = out ?? join(dirname(abs),
+    `${basename(abs, extname(abs))}${bgOnly ? '-bg' : ''}-${width}.png`);
+  mkdirSync(dirname(resolve(target)), { recursive: true });
+  return {
+    fileUrl: pathToFileURL(abs).href,
+    width,
+    height,
+    out: target,
+    fullPage: full,
+    frames,
+    bgOnly,
+  };
+}
+
 /**
  * 截一張圖。回傳輸出路徑。
  *
@@ -31,39 +53,89 @@ export function findBrowser() {
  * 把 HTML 複製到別處會讓兩者靜默失效 —— 而字型退回無襯線是看得出來卻
  * 不會報錯的那種壞法。
  */
-export async function shoot(htmlPath, { width = 1280, height = 800, out, full = false, frames = false, bgOnly = false } = {}) {
+export async function shoot(htmlPath, opts = {}) {
   const chrome = findBrowser();
   if (!chrome) throw new Error(
     '找不到 Chrome 或 Edge。設 KAGE_CHROME 指向執行檔，或改用你自己的瀏覽器工具截圖。');
 
-  let abs = resolve(htmlPath);
-  if (!existsSync(abs)) throw new Error(`檔案不存在：${abs}`);
-  const target = out ?? join(dirname(abs),
-    `${basename(abs, extname(abs))}${bgOnly ? '-bg' : ''}-${width}.png`);
-  mkdirSync(dirname(resolve(target)), { recursive: true });
-
-  // 背景層量測必須拍到「只有背景」的畫面。含內容的截圖裡，中央的紙張表面
-  // 與米白正文會直接主宰明度統計 —— 量到的是前景，卻會被讀成背景壞了。
-  // 暫存檔一定要放在原檔同目錄：字型與顆粒圖都是相對路徑。
-  let temp = null;
-  if (bgOnly) {
-    const html = readFileSync(abs, 'utf8');
-    // 背景層 = bg-fixed 加上同屬背景材質的裝飾母題（弧線、塵點刮痕、邊緣微型字）。
-    // 把母題一起藏掉會讓它們的亮像素逃過面積預算檢查 —— 而那正是要檢查的東西。
-    const keep = '.bg-fixed, .decor-arc, .decor-grit, .edge-code';
-    const hide = `<style>body > *:not(${keep}){display:none !important}</style>`;
-    if (!html.includes('</head>')) throw new Error(`找不到 </head>，無法注入 bg-only 樣式：${abs}`);
-    temp = join(dirname(abs), `.kage-bgonly-${process.pid}-${width}.html`);
-    writeFileSync(temp, html.replace('</head>', `${hide}\n</head>`));
-    abs = temp;
-  }
-
-  const fileUrl = `file:///${abs.replace(/\\/g, '/')}`;
-  try {
-    // CDP 路徑：版面視窗由 Emulation 指定，才拿得到真正的 375px。
-    return await captureCDP(chrome, fileUrl, { width, height, out: target, fullPage: full, frames });
-  } finally {
-    if (temp) rmSync(temp, { force: true });
-  }
+  const job = prepareJob(htmlPath, opts);
+  // CDP 路徑：版面視窗由 Emulation 指定，才拿得到真正的 375px；
+  // --bg-only 改由 CDP 直接注入樣式，不再於來源目錄旁建立暫存檔。
+  return await captureCDP(chrome, job.fileUrl, job);
 }
 
+/**
+ * 批次截圖，共用瀏覽器池並在多檔案或多框時自動並行。
+ * 回傳與輸入順序一致的 `{ ok, result?, error? }` 陣列。
+ */
+export async function shootBatch(jobs) {
+  const chrome = findBrowser();
+  if (!chrome) throw new Error(
+    '找不到 Chrome 或 Edge。設 KAGE_CHROME 指向執行檔，或改用你自己的瀏覽器工具截圖。');
+
+  const results = new Array(jobs.length);
+  const singleGroups = new Map();
+  const frameJobs = [];
+
+  for (let i = 0; i < jobs.length; i++) {
+    const raw = jobs[i];
+    try {
+      const prepared = prepareJob(raw.htmlPath, raw);
+      if (prepared.frames) {
+        frameJobs.push({ index: i, job: prepared });
+      } else {
+        const key = `${prepared.fileUrl}\0${prepared.bgOnly ? 1 : 0}\0${prepared.fullPage ? 1 : 0}`;
+        let group = singleGroups.get(key);
+        if (!group) { group = []; singleGroups.set(key, group); }
+        group.push({ index: i, job: prepared });
+      }
+    } catch (error) {
+      results[i] = { ok: false, error };
+    }
+  }
+
+  const groups = [...singleGroups.values()];
+  if (!groups.length && !frameJobs.length) return results;
+
+  const pool = createBrowserPool(chrome);
+  try {
+    if (groups.length) {
+      const singleCount = groups.reduce((acc, g) => acc + g.length, 0);
+      const numWorkers = singleCount <= 2 && groups.length === 1
+        ? 1
+        : Math.min(pool.maxBrowsers * pool.tabsPerBrowser, groups.length);
+      const tabs = await pool.ensureWorkers(numWorkers);
+
+      let nextGroup = 0;
+      const runWorker = async tab => {
+        while (true) {
+          const g = groups[nextGroup++];
+          if (!g) break;
+          for (const { index, job } of g) {
+            try {
+              const result = await captureSingleOnTab(tab, job.fileUrl, job);
+              results[index] = { ok: true, result };
+            } catch (error) {
+              results[index] = { ok: false, error };
+            }
+          }
+        }
+      };
+
+      await Promise.all(tabs.map(runWorker));
+    }
+
+    for (const { index, job } of frameJobs) {
+      try {
+        const result = await captureFramesOnPool(pool, job.fileUrl, job);
+        results[index] = { ok: true, result };
+      } catch (error) {
+        results[index] = { ok: false, error };
+      }
+    }
+  } finally {
+    await pool.close();
+  }
+
+  return results;
+}

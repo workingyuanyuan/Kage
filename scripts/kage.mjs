@@ -22,7 +22,7 @@ import { lintTemplates, checkPlaceholders } from './lib/lint.mjs';
 import { measure, evaluate } from './lib/bg.mjs';
 import { syncBase } from './lib/sync.mjs';
 import { checkSchemas, validate } from './lib/content.mjs';
-import { shoot, findBrowser } from './lib/shot.mjs';
+import { shootBatch, findBrowser } from './lib/shot.mjs';
 
 const [cmd, ...rest] = process.argv.slice(2);
 const has = f => rest.includes(f);
@@ -152,12 +152,21 @@ async function cmdShot(paths) {
   // 手機寬度不能沿用桌面的 16:10 —— 375×234 只截得到導覽列，
   // 那樣的行動裝置檢查等於沒做。窄螢幕一律給 812（iPhone 直式高度）。
   const heightFor = w => fixedH ?? (w < 768 ? 812 : Math.round(w * 0.625));
+  const jobs = [];
   for (const p of paths) {
     for (const w of widths) {
-      try {
-        const r = await shoot(p, { width: w, height: heightFor(w), bgOnly, full, frames });
-        console.log(`${OK} ${Array.isArray(r) ? `${r.length} 框：${r[0]} …` : r}`);
-      } catch (e) { failed = true; console.log(`${NO} ${p} @${w} — ${e.message}`); }
+      jobs.push({ htmlPath: p, width: w, height: heightFor(w), bgOnly, full, frames });
+    }
+  }
+  const results = await shootBatch(jobs);
+  for (let i = 0; i < jobs.length; i++) {
+    const r = results[i];
+    if (r.ok) {
+      const v = r.result;
+      console.log(`${OK} ${Array.isArray(v) ? `${v.length} 框：${v[0]} …` : v}`);
+    } else {
+      failed = true;
+      console.log(`${NO} ${jobs[i].htmlPath} @${jobs[i].width} — ${r.error.message}`);
     }
   }
 }
