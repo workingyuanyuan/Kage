@@ -22,7 +22,10 @@ function integral(src, w, h) {
 }
 
 function boxBlur(src, w, h, radius) {
-  const s = integral(src, w, h);
+  return blurIntegral(integral(src, w, h), w, h, radius);
+}
+
+function blurIntegral(s, w, h, radius) {
   const out = new Float64Array(w * h);
   const W = w + 1;
   for (let y = 0; y < h; y++) {
@@ -44,12 +47,10 @@ function sd(arr) {
 }
 
 /** 某一倍頻的殘差：blur(s) − blur(2s)，即 Laplacian 金字塔的一階。 */
-function octaveResidual(src, w, h, scale) {
-  const a = boxBlur(src, w, h, scale >> 1);
-  const b = boxBlur(src, w, h, scale);
-  const d = new Float64Array(w * h);
+function octaveSD(a, b) {
+  const d = new Float64Array(a.length);
   for (let i = 0; i < d.length; i++) d[i] = a[i] - b[i];
-  return d;
+  return sd(d);
 }
 
 /**
@@ -80,6 +81,20 @@ function regionStats(lum, w, h, x0, y0, x1, y1) {
   return { mean: s / n, max: mx, min: mn, range: mx - mn };
 }
 
+function edgeStats(lum, w, h) {
+  const edgeL = regionStats(lum, w, h, 0, 0, w * .1, h).mean;
+  const edgeR = regionStats(lum, w, h, w * .9, 0, w, h).mean;
+  return { edge: (edgeL + edgeR) / 2, edgeL, edgeR };
+}
+
+/** 其餘截圖只用來驗證跨截圖邊緣穩定度。 */
+export function measureEdge(buf) {
+  const img = decodePNG(buf);
+  const { width, height } = img;
+  const { edge } = edgeStats(toLuma(img), width, height);
+  return { width, height, edge };
+}
+
 /** 單張截圖的量測。回傳原始數值，判定交給 evaluate()。 */
 export function measure(buf, opts = {}) {
   const img = decodePNG(buf);
@@ -99,9 +114,7 @@ export function measure(buf, opts = {}) {
 
   // 中央 20% vs 邊緣 10%（左右兩側環）
   const centre = regionStats(lum, w, h, w * .4, h * .4, w * .6, h * .6);
-  const edgeL = regionStats(lum, w, h, 0, 0, w * .1, h);
-  const edgeR = regionStats(lum, w, h, w * .9, 0, w, h);
-  const edgeMean = (edgeL.mean + edgeR.mean) / 2;
+  const edges = edgeStats(lum, w, h);
 
   // 顆粒：高通殘差（半徑 2 的箱形模糊之外的能量）
   const blurred = boxBlur(lum, w, h, 2);
@@ -127,9 +140,12 @@ export function measure(buf, opts = {}) {
   // 低頻殘差：乾淨區域（避開漏光與內容）取左上一塊，邊長至多 512
   const cs = Math.min(512, w >> 1, h >> 1);
   const clean = cropLuma(lum, w, h, Math.round(w * .04), Math.round(h * .04), cs);
-  const r64 = sd(octaveResidual(clean, cs, cs, 64));
-  const r128 = sd(octaveResidual(clean, cs, cs, 128));
-  const r32 = sd(octaveResidual(clean, cs, cs, 32));
+  const cleanIntegral = integral(clean, cs, cs);
+  const blur32 = blurIntegral(cleanIntegral, cs, cs, 32);
+  const blur64 = blurIntegral(cleanIntegral, cs, cs, 64);
+  const r64 = octaveSD(blur32, blur64);
+  const r128 = octaveSD(blur64, blurIntegral(cleanIntegral, cs, cs, 128));
+  const r32 = octaveSD(blurIntegral(cleanIntegral, cs, cs, 16), blur32);
 
   // 色相分布：只看有彩度的像素。
   //
@@ -172,7 +188,7 @@ export function measure(buf, opts = {}) {
     width: w, height: h, channels,
     mean: sum / n, max,
     pct48: c48 / n * 100, pct80: c80 / n * 100, pct32: c32 / n * 100,
-    centre: centre.mean, edge: edgeMean, edgeL: edgeL.mean, edgeR: edgeR.mean,
+    centre: centre.mean, ...edges,
     grainSD, chSD, chSpread: chSpread * 100,
     res32: r32, res64: r64, res128: r128,
     hueOK, hueBad, hueBadPct: hueOK + hueBad ? hueBad / (hueOK + hueBad) * 100 : 0,

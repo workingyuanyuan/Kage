@@ -19,7 +19,7 @@
 import { readFileSync } from 'node:fs';
 import { checkTokens } from './lib/tokens.mjs';
 import { lintTemplates, checkPlaceholders } from './lib/lint.mjs';
-import { measure, evaluate } from './lib/bg.mjs';
+import { measure, measureEdge, evaluate } from './lib/bg.mjs';
 import { syncBase } from './lib/sync.mjs';
 import { checkSchemas, validate } from './lib/content.mjs';
 import { shoot, findBrowser } from './lib/shot.mjs';
@@ -179,8 +179,9 @@ function cmdBG(paths) {
   const col = val('--column');
   if (col) opts.column = col.split(',').map(Number);
 
-  const shots = paths.map(p => {
-    const m = measure(readFileSync(p), opts);
+  const shots = paths.map((p, i) => {
+    const buf = readFileSync(p);
+    const m = i === 0 ? measure(buf, opts) : measureEdge(buf);
     console.log(`  ${p}  ${m.width}×${m.height}`);
     return m;
   });
