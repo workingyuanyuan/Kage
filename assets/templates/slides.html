@@ -726,15 +726,21 @@ main { position: relative; z-index: 1; }
   deck.addEventListener('pointerdown', interrupt, { passive: true });
   deck.addEventListener('touchstart', interrupt, { passive: true });
   window.addEventListener('beforeprint', function () { printIndex = index; });
-  window.addEventListener('afterprint', function () {
-    if (printIndex === null) return;
-    deck.scrollLeft = printIndex * deck.clientWidth;
-    printIndex = null;
-    sync();
-  });
+  function restoreScreen() {
+    requestAnimationFrame(function () {
+      if (print.matches) return;
+      if (printIndex !== null && printIndex >= 0) deck.scrollLeft = printIndex * deck.clientWidth;
+      printIndex = null;
+      sync();
+    });
+  }
+  window.addEventListener('afterprint', restoreScreen);
+  if (print.addEventListener) print.addEventListener('change', restoreScreen);
   window.addEventListener('hashchange', sync);
   window.addEventListener('resize', function () {
-    if (!print.matches) deck.scrollLeft = index * deck.clientWidth;
+    if (print.matches || printIndex !== null) return;
+    if (index < 0) sync();
+    else if (pending) deck.scrollLeft = index * deck.clientWidth;
   });
 
   // 橫向捲動容器不吃垂直滾輪，把滾輪映射成翻頁；節流避免一次滾過多頁。
