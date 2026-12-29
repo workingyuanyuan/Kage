@@ -14,15 +14,37 @@ const faces = css.match(faceRe) ?? [];
 console.log(`faces: ${faces.length}`);
 
 const jobs = [];
+const byKey = new Map();
 for (const face of faces) {
-  const weight = /font-weight:\s*(\d+)/.exec(face)?.[1];
+  const wm = /font-weight:\s*(\d+)(?:\s+(\d+))?/.exec(face);
   const url = /url\((https:\/\/[^)]+\.woff2)\)/.exec(face)?.[1];
-  if (!weight || !url) continue;
+  if (!wm || !url) continue;
+  const wMin = Number(wm[1]);
+  const wMax = Number(wm[2] ?? wm[1]);
+  const family = /font-family:\s*([^;]+);/.exec(face)?.[1]?.trim() ?? '';
+  const style = /font-style:\s*([^;]+);/.exec(face)?.[1]?.trim() ?? '';
+  const display = /font-display:\s*([^;]+);/.exec(face)?.[1]?.trim() ?? '';
+  const range = /unicode-range:\s*([^;]+);/.exec(face)?.[1]?.trim() ?? '';
+  const key = `${url}\0${family}\0${style}\0${display}\0${range}`;
+
+  const existing = byKey.get(key);
+  if (existing) {
+    existing.minWeight = Math.min(existing.minWeight, wMin);
+    existing.maxWeight = Math.max(existing.maxWeight, wMax);
+    continue;
+  }
+
   // Most subsets carry a numeric index; the Latin/Cyrillic/Greek ones do not.
   const idx = /\.(\d+)\.woff2$/.exec(url)?.[1] ?? `x${/([A-Za-z0-9]{8})\.woff2$/.exec(url)[1]}`;
-  const name = `noto-serif-tc-${weight}-${idx}.woff2`;
-  jobs.push({ face, url, name });
+  const job = { face, url, idx, minWeight: wMin, maxWeight: wMax };
+  byKey.set(key, job);
+  jobs.push(job);
 }
+for (const j of jobs) {
+  // Keep the lowest weight prefix so collapsed variable-font subsets retain stable names.
+  j.name = `noto-serif-tc-${j.minWeight}-${j.idx}.woff2`;
+}
+console.log(`unique subsets: ${jobs.length}`);
 
 let done = 0, bytes = 0;
 const CONC = 12;
@@ -45,7 +67,10 @@ let out = `/* Noto Serif TC — self-hosted, frequency-split subsets.
    ${jobs.length} subset files; the browser downloads only the ranges a page
    actually uses. Do not hand-edit — regenerate with scripts/fetch-fonts.mjs. */\n\n`;
 for (const j of jobs) {
-  out += j.face.replace(/url\(https:\/\/[^)]+\.woff2\)/, `url(./files/${j.name})`) + '\n';
+  const weight = j.minWeight === j.maxWeight ? `${j.minWeight}` : `${j.minWeight} ${j.maxWeight}`;
+  out += j.face
+    .replace(/font-weight:\s*\d+(?:\s+\d+)?/, `font-weight: ${weight}`)
+    .replace(/url\(https:\/\/[^)]+\.woff2\)/, `url(./files/${j.name})`) + '\n';
 }
 await writeFile(join(OUT, 'noto-serif-tc.css'), out, 'utf8');
 
