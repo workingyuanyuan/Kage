@@ -125,7 +125,10 @@ async function captureTab(port, signal, fileUrl, { width, height, out, fullPage 
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     return result.value;
   }
-  const settle = (ms = 0) => evaluate(`(${ready})(${Number(ms)})`);
+  async function settle(ms = 0) {
+    const broken = await evaluate(`(${ready})(${Number(ms)})`);
+    for (const url of broken) console.warn(`圖片解碼失敗，截圖保留缺圖狀態：${url.slice(0, 180)}`);
+  }
   try {
     await waitFor(ws, signal, 'open');
     await send('Page.enable');
@@ -143,12 +146,21 @@ async function captureTab(port, signal, fileUrl, { width, height, out, fullPage 
         }).observe(document, { childList: true, subtree: true });
       ` });
     }
-    await Promise.all([
-      send('Page.navigate', { url: fileUrl }).then(result => {
-        if (result.errorText) throw new Error(`${fileUrl}：${result.errorText}`);
-      }),
-      waitFor(ws, signal, 'load', msg => msg.method === 'Page.loadEventFired'),
-    ]);
+    // 快取導覽回覆前已送達的 load，排除 about:blank 和子框架的事件。
+    await send('Page.setLifecycleEventsEnabled', { enabled: true });
+    const loaded = new Set();
+    const remember = ev => {
+      const msg = JSON.parse(ev.data);
+      if (msg.method === 'Page.lifecycleEvent' && msg.params.name === 'load') loaded.add(msg.params.loaderId);
+    };
+    ws.addEventListener('message', remember);
+    const { loaderId, errorText } = await send('Page.navigate', { url: fileUrl });
+    ws.removeEventListener('message', remember);
+    if (errorText || !loaderId) throw new Error(`${fileUrl}：${errorText || '沒有載入文件'}`);
+    if (!loaded.has(loaderId)) {
+      await waitFor(ws, signal, 'load', msg => msg.method === 'Page.lifecycleEvent' &&
+        msg.params.loaderId === loaderId && msg.params.name === 'load');
+    }
     await settle(settleMs);
 
     // 整頁截圖不能用 captureBeyondViewport：背景材質掛在 position: fixed 的
@@ -197,7 +209,7 @@ async function captureTab(port, signal, fileUrl, { width, height, out, fullPage 
       const outs = [];
       for (let i = 0; i < n; i++) {
         await evaluate(deck.horizontal
-          ? `window.__kageDeck.scrollLeft = ${i} * window.__kageDeck.clientWidth`
+          ? `window.__kageDeck.scrollTo({ left: ${i} * window.__kageDeck.clientWidth, behavior: 'instant' })`
           : `window.scrollTo({ top: ${i * height}, behavior: 'instant' })`);
         await settle();
         const { data } = await send('Page.captureScreenshot', { format: 'png' });
@@ -213,8 +225,15 @@ async function captureTab(port, signal, fileUrl, { width, height, out, fullPage 
     writeFileSync(out, Buffer.from(data, 'base64'));
     return out;
   } finally {
-    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id: ++id, method: 'Page.close' }));
-    ws.close();
+    try {
+      if (!signal.aborted) {
+        const closed = await fetch(`http://127.0.0.1:${port}/json/close/${target.id}`, {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(5000)])
+        });
+        if (!closed.ok && closed.status !== 404) throw new Error('Chrome 關閉分頁失敗');
+        await closed.text();
+      }
+    } finally { ws.close(); }
   }
 }
 
@@ -229,13 +248,17 @@ async function ready(ms) {
     return r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
   }
   const images = [...document.images].filter(img => (img.currentSrc || img.src) && visible(img));
-  await Promise.all(images.map(img => img.decode().catch(() => {
-    throw new Error(`圖片解碼失敗：${img.currentSrc}`);
-  })));
+  const broken = [];
+  await Promise.all(images.map(img => img.decode().catch(() => broken.push(img.currentSrc || img.src))));
   await paint();
   const animations = document.getAnimations().filter(a =>
     a.playState === 'running' && a.playbackRate && a.timeline === document.timeline &&
     Number.isFinite(a.effect?.getComputedTiming().endTime) && a.effect.target && visible(a.effect.target));
+  // 超長的有限動畫直接取終點，避免讓整張截圖在 CDP 逾時。
+  for (const a of animations) {
+    if ((a.effect.getComputedTiming().endTime - a.currentTime) / Math.abs(a.playbackRate) > 5000) a.finish();
+  }
   await Promise.allSettled(animations.map(a => a.finished));
   await paint();
+  return broken;
 }
