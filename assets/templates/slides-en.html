@@ -666,6 +666,7 @@ main { position: relative; z-index: 1; }
   var timer;
   var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   var print = window.matchMedia('print');
+  var printIndex = null;
   document.getElementById('deckAll').textContent = slides.length;
 
   function apply(i) {
@@ -687,7 +688,7 @@ main { position: relative; z-index: 1; }
   function sync() {
     clearTimeout(timer);
     pending = false;
-    if (print.matches || !deck.clientWidth) return;
+    if (print.matches || printIndex !== null || !deck.clientWidth) return;
     var follow = document.activeElement === slides[index];
     apply(Math.round(deck.scrollLeft / deck.clientWidth));
     if (follow && document.activeElement !== slides[index]) slides[index].focus({ preventScroll: true });
@@ -696,6 +697,10 @@ main { position: relative; z-index: 1; }
   function go(i) {
     var t = Math.max(0, Math.min(slides.length - 1, i));
     var w = deck.clientWidth;
+    if (t === index && Math.abs(deck.scrollLeft - t * w) < 1 && !pending) {
+      slides[t].focus({ preventScroll: true });
+      return;
+    }
     var jump = reduceMotion.matches || Math.abs(t - index) > 2;
     pending = true;
     clearTimeout(timer);
@@ -714,8 +719,19 @@ main { position: relative; z-index: 1; }
     // 前一次捲動的 scrollend 可能在下一次按鍵後才送達。
     if (!pending || Math.abs(deck.scrollLeft - index * deck.clientWidth) < 1) sync();
   });
-  deck.addEventListener('pointerdown', sync, { passive: true });
-  deck.addEventListener('touchstart', sync, { passive: true });
+  function interrupt() {
+    if (pending) deck.scrollTo({ left: deck.scrollLeft, behavior: 'instant' });
+    sync();
+  }
+  deck.addEventListener('pointerdown', interrupt, { passive: true });
+  deck.addEventListener('touchstart', interrupt, { passive: true });
+  window.addEventListener('beforeprint', function () { printIndex = index; });
+  window.addEventListener('afterprint', function () {
+    if (printIndex === null) return;
+    deck.scrollLeft = printIndex * deck.clientWidth;
+    printIndex = null;
+    sync();
+  });
   window.addEventListener('hashchange', sync);
   window.addEventListener('resize', function () {
     if (!print.matches) deck.scrollLeft = index * deck.clientWidth;
@@ -725,7 +741,7 @@ main { position: relative; z-index: 1; }
   var wheelLock = false;
   deck.addEventListener('wheel', function (e) {
     if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-      sync();
+      interrupt();
       return;   // 觸控板橫向手勢交給原生
     }
     e.preventDefault();
