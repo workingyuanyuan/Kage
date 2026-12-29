@@ -53,7 +53,10 @@ const digest = (url, buf) => createHash('sha256').update(url).update('\0').updat
 const readOptional = path => readFile(path).catch(err => {
   if (err.code !== 'ENOENT') throw err;
 });
-const previous = JSON.parse((await readOptional(cachePath)) ?? '{}');
+const raw = process.argv.includes('--force') ? null : await readOptional(cachePath);
+let previous = {};
+try { previous = JSON.parse(raw ?? '{}') ?? {}; }
+catch { console.warn('Ignoring invalid font cache metadata'); }
 const cache = {};
 let skipped = 0;
 
@@ -86,7 +89,7 @@ async function worker(queue) {
       skipped++;
     } else {
       buf = await download(j.url);
-      await atomicWrite(path, buf);
+      j.download = buf;
     }
     cache[j.name] = digest(j.url, buf);
     bytes += buf.length; done++;
@@ -94,7 +97,14 @@ async function worker(queue) {
   }
 }
 const queue = [...jobs];
-await Promise.all(Array.from({ length: CONC }, () => worker(queue)));
+await Promise.all(Array.from({ length: CONC }, () => worker(queue).catch(err => {
+  queue.length = 0;
+  throw err;
+})));
+// Keep the previous font set intact on network failures. The full set is ~11 MiB.
+for (const j of jobs) {
+  if (j.download) await atomicWrite(join(OUT, 'files', j.name), j.download);
+}
 
 let out = `/* Noto Serif TC — self-hosted, frequency-split subsets.
    Source: Google Fonts (fonts.gstatic.com), SIL Open Font License 1.1.
